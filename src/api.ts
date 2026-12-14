@@ -99,12 +99,173 @@ export type Proposal = {
 export type SourceCheckResult = {
   id: string;
   status: string;
+  requested_from: string | null;
+  requested_through: string | null;
+  processed_through: string | null;
   publication_count: number;
   error_message: string | null;
   coverage_start: string | null;
   coverage_through: string | null;
   coverage_state: string;
   coverage_message: string | null;
+};
+
+export type DashboardRelatedLink = {
+  id: string;
+  title: string;
+  href: string;
+  status?: string | null;
+  description?: string | null;
+};
+
+export type DashboardAttentionItem = {
+  id: string;
+  type: 'regulatory_event';
+  title: string;
+  action: string;
+  status: 'pending_review' | 'needs_review';
+  detected_at: string;
+  priority: 'low' | 'normal' | 'high' | null;
+  publication_id: string;
+  document_ids?: string[];
+  proposal_ids?: string[];
+  links: {
+    publication: DashboardRelatedLink;
+    documents: DashboardRelatedLink[];
+    proposals: DashboardRelatedLink[];
+  };
+};
+
+export type DashboardOverview = {
+  generated_at: string;
+  attention: {
+    items: DashboardAttentionItem[];
+    total: number;
+    limit: number;
+    offset: number;
+  };
+  compliance: {
+    status: 'not_assessed';
+    message: string;
+    available_areas: { id: string; label: string; act_count: number }[];
+  };
+  activity_30d: {
+    period: {
+      start: string;
+      end: string;
+      timezone: 'UTC';
+      rule: 'rolling_30_days_start_inclusive_end_exclusive';
+    };
+    source_checks_completed: number;
+    publications_processed: number;
+    potentially_applicable_changes: number;
+    proposals_prepared: number;
+    proposals_approved: number;
+    document_versions_created: number;
+  };
+};
+
+export type LegalActsSummary = {
+  total_acts: number;
+  acts_with_full_text: number;
+  acts_with_confirmed_currentness: number;
+  acts_missing_text_or_needing_review: number;
+  last_successful_source_check_at: string | null;
+  categories: string[];
+  act_types: string[];
+  legal_statuses: string[];
+};
+
+export type LegalActSummary = {
+  id: string;
+  external_id: string;
+  title: string;
+  act_type: string | null;
+  number: string | null;
+  adopted_on: string | null;
+  issuing_authority: string | null;
+  jurisdiction: string | null;
+  categories: string[];
+  article_refs: string[];
+  legal_status: string | null;
+  verification_status: string | null;
+  currentness_status: string;
+  text_state: string;
+  has_full_text: boolean;
+  latest_available_revision_date: string | null;
+  latest_version_retrieved_at: string | null;
+  last_checked_at: string | null;
+  official_source_url: string | null;
+  related_documents_count: number;
+  available_versions_count: number;
+};
+
+export type LegalActListResponse = { items: LegalActSummary[]; total: number; limit: number; offset: number };
+export type LegalActDetail = LegalActSummary & {
+  monitoring: {
+    in_catalog: boolean;
+    linked_to_clinic: boolean;
+    related_publications_count: number;
+    currentness_status: string;
+    explanation: string;
+  };
+};
+export type LegalActVersion = {
+  id: string;
+  valid_from: string | null;
+  valid_through: string | null;
+  source_url: string | null;
+  verification_status: string | null;
+  completeness_status: string;
+  version_kind: string;
+  retrieved_at: string;
+  has_text: boolean;
+  has_original: boolean;
+  is_currentness_confirmed: boolean;
+  text?: string | null;
+};
+export type LegalActRelation = {
+  id: string;
+  relation_type: string;
+  direction: string;
+  verified_at: string;
+  source_url: string | null;
+  related_act: Pick<LegalActSummary, 'id' | 'external_id' | 'title' | 'number' | 'act_type' | 'legal_status'>;
+};
+export type LegalActDocument = {
+  document: { id: string; title: string; document_kind: string };
+  version: { id: string; number: number; created_at: string } | null;
+  link: {
+    id: string | null;
+    status: string | null;
+    method: string | null;
+    reference_text: string | null;
+    article_refs: string[];
+    document_excerpt: string | null;
+    legal_basis: string | null;
+    explanation: string | null;
+    uncertainty: string | null;
+    created_at: string | null;
+  };
+  last_impact: {
+    publication_id: string;
+    change_status: string | null;
+    impact_status: string | null;
+    impact_summary: string | null;
+    needs_review: boolean | null;
+  } | null;
+};
+
+export type LegalActListFilters = {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  category?: string;
+  act_type?: string;
+  legal_status?: string;
+  has_full_text?: boolean;
+  currentness?: 'confirmed' | 'needs_review' | 'historical' | 'future' | 'unknown';
+  linked_to_clinic?: boolean;
 };
 
 export class ApiError extends Error {
@@ -178,6 +339,36 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ from_date: fromDate, through_date: throughDate }),
   }),
+  getSourceCheck: (id: string) => request<SourceCheckResult>(`/api/source-checks/${encodeURIComponent(id)}`),
+  getCurrentSourceCheck: async (): Promise<SourceCheckResult | null> => {
+    try { return await request<SourceCheckResult>('/api/source-checks/current'); }
+    catch (reason) {
+      if (reason instanceof ApiError && reason.status === 404) return null;
+      throw reason;
+    }
+  },
+  getDashboardOverview: (limit = 50, offset = 0) => request<DashboardOverview>(
+    `/api/dashboard/overview?limit=${limit}&offset=${offset}`,
+  ),
+  getLegalActsSummary: () => request<LegalActsSummary>('/api/legal-acts/summary'),
+  listLegalActs: (filters: LegalActListFilters = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries({ limit: 25, offset: 0, ...filters })) {
+      if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+    }
+    return request<LegalActListResponse>(`/api/legal-acts?${params.toString()}`);
+  },
+  getLegalAct: (id: string) => request<LegalActDetail>(`/api/legal-acts/${encodeURIComponent(id)}`),
+  listLegalActVersions: (id: string) => request<LegalActVersion[]>(`/api/legal-acts/${encodeURIComponent(id)}/versions`),
+  getLegalActVersion: (id: string, versionId: string) => request<LegalActVersion>(
+    `/api/legal-acts/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}`,
+  ),
+  downloadLegalActOriginal: (id: string, versionId: string) => requestBlob(
+    `/api/legal-acts/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/original`,
+  ),
+  listLegalActRelations: (id: string) => request<LegalActRelation[]>(`/api/legal-acts/${encodeURIComponent(id)}/relations`),
+  listLegalActPublications: (id: string) => request<Publication[]>(`/api/legal-acts/${encodeURIComponent(id)}/publications`),
+  listLegalActDocuments: (id: string) => request<LegalActDocument[]>(`/api/legal-acts/${encodeURIComponent(id)}/documents`),
   listDocuments: (options: { includeArchived?: boolean } = {}) => request<ClinicDocument[]>(
     `/api/documents${options.includeArchived ? '?include_archived=true' : ''}`,
   ),

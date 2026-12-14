@@ -1,11 +1,11 @@
-export type Section = 'monitoring' | 'publications' | 'documents' | 'proposals';
+export type Section = 'dashboard' | 'monitoring' | 'publications' | 'documents' | 'proposals' | 'legal-acts';
 export type Route = { section: Section; id?: string };
 
-const sectionIds: Section[] = ['monitoring', 'publications', 'documents', 'proposals'];
+const sectionIds: Section[] = ['dashboard', 'monitoring', 'publications', 'documents', 'proposals', 'legal-acts'];
 
 export function readRoute(hash: string): Route {
   const [section, ...rest] = hash.replace(/^#\/?/, '').split('/');
-  const selectedSection = sectionIds.find(item => item === section) ?? 'proposals';
+  const selectedSection = sectionIds.find(item => item === section) ?? 'dashboard';
   let id: string | undefined;
   try {
     id = rest.length ? decodeURIComponent(rest.join('/')) : undefined;

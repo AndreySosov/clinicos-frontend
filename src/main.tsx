@@ -6,6 +6,8 @@ import {
   setAccessToken,
   subscribeToUnauthorized,
   type ClinicDocument,
+  type DashboardAttentionItem,
+  type DashboardOverview,
   type DocumentImpact,
   type DocumentVersion,
   type Publication,
@@ -16,14 +18,19 @@ import {
   type SourceQuote,
 } from './api';
 import { createDocumentUploadFormData, filterRegulatoryActs, validateDocumentUpload } from './documentUpload';
+import { ComplianceSection } from './ComplianceSection';
+import { LegalActs } from './LegalActs';
 import { readRoute, routeHash, type Route, type Section } from './routes';
+import { isSourceCheckTerminal, sourceCheckStatusPresentation, startOrJoinSourceCheck, startSourceCheckPolling } from './sourceCheckFlow';
 import './style.css';
 
 const sections: { id: Section; label: string; icon: string }[] = [
+  { id: 'dashboard', label: 'Главная', icon: '⌂' },
   { id: 'monitoring', label: 'Мониторинг', icon: '◷' },
   { id: 'publications', label: 'Публикации', icon: '§' },
   { id: 'documents', label: 'Документы клиники', icon: '▤' },
   { id: 'proposals', label: 'Проверить документы', icon: '✓' },
+  { id: 'legal-acts', label: 'Нормативная база', icon: '§' },
 ];
 const MAX_ACT_RESULTS = 40;
 const PROPOSAL_HISTORY_PAGE_SIZE = 20;
@@ -38,6 +45,14 @@ function App() {
   const [publicationRevision, setPublicationRevision] = useState(0);
   const [proposalRevision, setProposalRevision] = useState(0);
   const [documentRevision, setDocumentRevision] = useState(0);
+  const [dashboardRevision, setDashboardRevision] = useState(0);
+  const [sourceCheckId, setSourceCheckId] = useState<string | null>(null);
+  const [sourceCheckResult, setSourceCheckResult] = useState<SourceCheckResult | null>(null);
+  const [sourceCheckStarting, setSourceCheckStarting] = useState(false);
+  const [sourceCheckRestoring, setSourceCheckRestoring] = useState(false);
+  const [sourceCheckError, setSourceCheckError] = useState('');
+  const [sourceCheckNotice, setSourceCheckNotice] = useState('');
+  const [sourceCheckPollingError, setSourceCheckPollingError] = useState('');
 
   useEffect(() => {
     const updateRoute = () => setRoute(readRoute(location.hash));
@@ -45,7 +60,95 @@ function App() {
     return () => removeEventListener('hashchange', updateRoute);
   }, []);
 
-  useEffect(() => subscribeToUnauthorized(() => setIdentity(null)), []);
+  useEffect(() => subscribeToUnauthorized(() => {
+    setIdentity(null);
+    setSourceCheckId(null);
+    setSourceCheckResult(null);
+    setSourceCheckPollingError('');
+  }), []);
+
+  useEffect(() => {
+    if (!identity) return;
+    let cancelled = false;
+    setSourceCheckRestoring(true);
+    setSourceCheckError('');
+    setSourceCheckId(null);
+    setSourceCheckResult(null);
+    setSourceCheckPollingError('');
+    void api.getCurrentSourceCheck().then(check => {
+      if (cancelled) return;
+      setSourceCheckResult(check);
+      setSourceCheckId(check && !isSourceCheckTerminal(check.status) ? check.id : null);
+      if (check && isSourceCheckTerminal(check.status)) {
+        setPublicationRevision(value => value + 1);
+        setDashboardRevision(value => value + 1);
+      }
+      setSourceCheckNotice(check && !isSourceCheckTerminal(check.status)
+        ? 'Найдена активная проверка. Восстановили её состояние и продолжаем опрос.'
+        : '');
+    }).catch(reason => {
+      if (!cancelled) setSourceCheckError(messageOf(reason));
+    }).finally(() => {
+      if (!cancelled) setSourceCheckRestoring(false);
+    });
+    return () => { cancelled = true; };
+  }, [identity?.email]);
+
+  useEffect(() => {
+    if (!identity || !sourceCheckId) return;
+    return startSourceCheckPolling({
+      id: sourceCheckId,
+      getSourceCheck: api.getSourceCheck,
+      onResult: check => {
+        setSourceCheckResult(check);
+        setSourceCheckPollingError('');
+      },
+      onError: reason => setSourceCheckPollingError(
+        reason instanceof ApiError
+          ? reason.message
+          : 'Не удалось получить состояние проверки. Повторим запрос автоматически.',
+      ),
+      onFinished: check => {
+        setSourceCheckId(currentId => currentId === check.id ? null : currentId);
+        setSourceCheckResult(check);
+        setSourceCheckPollingError('');
+        setSourceCheckNotice('Проверка завершена. Список публикаций будет обновлён.');
+        setPublicationRevision(value => value + 1);
+        setDashboardRevision(value => value + 1);
+      },
+    });
+  }, [identity?.email, sourceCheckId]);
+
+  async function startSourceCheck(fromDate: string, throughDate: string) {
+    setSourceCheckStarting(true);
+    setSourceCheckError('');
+    setSourceCheckNotice('');
+    try {
+      const { check, joined } = await startOrJoinSourceCheck(
+        () => api.sourceCheck(fromDate, throughDate),
+        api.getCurrentSourceCheck,
+      );
+      if (!check) {
+        setSourceCheckError('Проверка уже выполняется, но backend пока не вернул текущую задачу. Новый запуск не отправлялся.');
+        return;
+      }
+      setSourceCheckResult(check);
+      setSourceCheckPollingError('');
+      if (joined) setSourceCheckNotice('Проверка уже выполняется. Подключились к текущей задаче; новый запуск не отправлялся.');
+      if (isSourceCheckTerminal(check.status)) {
+        setSourceCheckId(null);
+        setPublicationRevision(value => value + 1);
+        setDashboardRevision(value => value + 1);
+        setSourceCheckNotice('Проверка завершена. Список публикаций будет обновлён.');
+      } else {
+        setSourceCheckId(check.id);
+      }
+    } catch (reason) {
+      setSourceCheckError(messageOf(reason));
+    } finally {
+      setSourceCheckStarting(false);
+    }
+  }
 
   async function signIn(email: string, password: string) {
     const result = await api.login(email, password);
@@ -66,11 +169,15 @@ function App() {
     try { await api.logout(); } finally {
       setAccessToken(null);
       setIdentity(null);
+      setSourceCheckId(null);
+      setSourceCheckResult(null);
     }
   }
 
   const title = useMemo(() => {
+    if (route.section === 'dashboard') return route.id ? 'Нормативное событие' : 'Главная';
     if (route.id) {
+      if (route.section === 'legal-acts') return 'Карточка нормативного акта';
       if (route.section === 'publications') return 'Карточка публикации';
       if (route.section === 'documents') return 'Карточка документа';
       if (route.section === 'proposals') return 'Проверка предложения';
@@ -83,7 +190,7 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#/monitoring" aria-label="ClinicOS — на главную">clinic<span>OS</span></a>
+        <a className="brand" href="#/dashboard" aria-label="ClinicOS — на главную">clinic<span>OS</span></a>
         <p className="side-label">РАБОЧЕЕ ПРОСТРАНСТВО</p>
         <nav className="nav-list" aria-label="Разделы ClinicOS">
           {sections.map(item => (
@@ -112,24 +219,39 @@ function App() {
           </div>
         </header>
 
+        {route.section === 'dashboard' && (
+          <Dashboard key={route.id ?? 'overview'} id={route.id} revision={dashboardRevision} />
+        )}
         {route.section === 'monitoring' && (
-          <Monitoring onChecked={() => setPublicationRevision(value => value + 1)} />
+          <Monitoring
+            result={sourceCheckResult}
+            active={sourceCheckId !== null}
+            starting={sourceCheckStarting}
+            restoring={sourceCheckRestoring}
+            error={sourceCheckError}
+            notice={sourceCheckNotice}
+            pollingError={sourceCheckPollingError}
+            onStart={startSourceCheck}
+          />
         )}
         {route.section === 'publications' && (
           <Publications key={route.id ?? 'list'} id={route.id} revision={publicationRevision} onChanged={() => {
             setPublicationRevision(value => value + 1);
             setProposalRevision(value => value + 1);
+            setDashboardRevision(value => value + 1);
           }} />
         )}
         {route.section === 'documents' && (
-          <Documents key={route.id ?? 'list'} id={route.id} revision={documentRevision} onUploaded={() => setDocumentRevision(value => value + 1)} />
+          <Documents key={route.id ?? 'list'} id={route.id} revision={documentRevision} onUploaded={() => { setDocumentRevision(value => value + 1); setDashboardRevision(value => value + 1); }} onChanged={() => { setProposalRevision(value => value + 1); setPublicationRevision(value => value + 1); setDashboardRevision(value => value + 1); }} />
         )}
         {route.section === 'proposals' && (
           <Proposals key={route.id ?? 'list'} id={route.id} revision={proposalRevision} onDecision={() => {
             setProposalRevision(value => value + 1);
             setDocumentRevision(value => value + 1);
+            setDashboardRevision(value => value + 1);
           }} />
         )}
+        {route.section === 'legal-acts' && <LegalActs key={route.id ?? 'catalog'} id={route.id} />}
       </main>
     </div>
   );
@@ -173,43 +295,194 @@ function LoginScreen({ onLogin }: { onLogin: (email: string, password: string) =
   );
 }
 
-function Monitoring({ onChecked }: { onChecked: () => void }) {
+const DASHBOARD_PAGE_SIZE = 20;
+
+function Dashboard({ id, revision }: { id?: string; revision: number }) {
+  const [overview, setOverview] = useState<DashboardOverview | null>(null);
+  const [items, setItems] = useState<DashboardAttentionItem[]>([]);
+  const [event, setEvent] = useState<DashboardAttentionItem | null>(null);
+  const [publication, setPublication] = useState<Publication | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState('');
+
+  async function loadOverview() {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await api.getDashboardOverview(DASHBOARD_PAGE_SIZE, 0);
+      setOverview(data);
+      setItems(data.attention.items);
+    } catch (reason) {
+      setError(dashboardError(reason));
+    } finally { setLoading(false); }
+  }
+
+  async function loadMore() {
+    setLoadingMore(true);
+    setError('');
+    try {
+      const page = await api.getDashboardOverview(DASHBOARD_PAGE_SIZE, items.length);
+      setItems(current => [...current, ...page.attention.items]);
+    } catch (reason) {
+      setError(dashboardError(reason));
+    } finally { setLoadingMore(false); }
+  }
+
+  async function loadEvent(publicationId: string) {
+    setLoading(true);
+    setError('');
+    setEvent(null);
+    setPublication(null);
+    try {
+      let offset = 0;
+      let found: DashboardAttentionItem | undefined;
+      let dashboard: DashboardOverview | null = null;
+      while (!found) {
+        const page = await api.getDashboardOverview(100, offset);
+        dashboard ??= page;
+        found = page.attention.items.find(item => item.publication_id === publicationId);
+        if (found || offset + page.attention.items.length >= page.attention.total || page.attention.items.length === 0) break;
+        offset += page.attention.items.length;
+      }
+      if (!found || !dashboard) {
+        setError('Событие больше не находится в списке внимания. Обновите главную страницу.');
+        return;
+      }
+      setEvent(found);
+      setOverview(dashboard);
+      setPublication(await api.getPublication(found.publication_id));
+    } catch (reason) {
+      setError(dashboardError(reason));
+    } finally { setLoading(false); }
+  }
+
+  useEffect(() => {
+    if (id) void loadEvent(id);
+    else {
+      setEvent(null);
+      setPublication(null);
+      void loadOverview();
+    }
+  }, [id, revision]);
+
+  if (loading) return <section className="page-section"><LoadingState label={id ? 'Загружаем нормативное событие…' : 'Загружаем сводку руководителя…'} /></section>;
+  if (error && !overview && !event) return <section className="page-section"><ErrorBanner message={error} onRetry={() => id ? void loadEvent(id) : void loadOverview()} /></section>;
+
+  if (id) {
+    if (!event || !publication) return <section className="page-section"><BackLink section="dashboard" />{error ? <ErrorBanner message={error} onRetry={() => void loadEvent(id)} /> : <EmptyState title="Событие недоступно" text="Backend не вернул данные для этого события." />}</section>;
+    const proposals = event.links.proposals;
+    const documents = event.links.documents;
+    return <section className="page-section">
+      <BackLink section="dashboard" />
+      <section className="panel event-summary">
+        <div className="event-title-row"><div><StatusBadge value={event.status} /><h2>{event.title}</h2><p className="muted">Обнаружено: {formatDate(event.detected_at)}</p></div><span className="event-count">{documents.length}<small>документов</small></span></div>
+        <p className="event-action">{event.action}</p>
+        <p className="muted">Событие требует проверки человеком. Потенциальное влияние само по себе не подтверждает нарушение или обязательность изменения.</p>
+      </section>
+      <section className="panel">
+        <SectionHeading title="Нормативный источник" subtitle="Реквизиты и описание из данных публикации backend." />
+        <h3>{publication.title}</h3>
+        <div className="data-grid">
+          <DataItem label="Реквизиты акта" value={publication.analysis?.affected_act_external_id || publication.external_id || 'Не указаны'} />
+          <DataItem label="Затронутый акт" value={publication.analysis?.affected_act_title || publication.title} />
+          <DataItem label="Дата публикации" value={publication.published_on ? formatDate(publication.published_on) : 'Не указана'} />
+          <DataItem label="Вступление в силу" value={publication.effective_on ? formatDate(publication.effective_on) : 'Не указано'} />
+          <DataItem label="Состояние анализа" value={statusLabel(publication.analysis_status)} />
+        </div>
+        {publication.analysis?.summary && <p className="event-description">{publication.analysis.summary}</p>}
+        {publication.analysis?.change_basis && <p><strong>Основание по данным анализа:</strong> {publication.analysis.change_basis}</p>}
+        {publication.source_url && <p className="source-link"><a href={publication.source_url} target="_blank" rel="noreferrer">Открыть официальный первоисточник ↗</a></p>}
+        {publication.analysis?.source_quotes?.length ? <><SectionHeading title="Цитаты из источника" subtitle="Цитаты переданы backend и требуют сверки с первоисточником." /><QuoteList quotes={publication.analysis.source_quotes} fallbackUrl={publication.source_url} /></> : <EmptyInline text="Цитаты источника не предоставлены." />}
+      </section>
+      <section className="panel">
+        <SectionHeading title="Затронутые документы" subtitle="Статусы показывают результат автоматической оценки, а не юридическое заключение." />
+        {documents.length ? <div className="event-related-list">{documents.map(document => <a className="event-related-card" key={document.id} href={routeHash('documents', document.id)}><span><strong>{document.title}</strong><span>{document.description || 'Связанный документ клиники'}</span></span><StatusBadge value={document.status || 'needs_review'} /></a>)}</div> : <EmptyInline text="Связанные документы не перечислены в ответе dashboard API." />}
+        {publication.document_impacts.length > 0 && <div className="impact-list">{publication.document_impacts.map((impact, index) => <ImpactCard key={`${impact.document_title || 'doc'}-${index}`} impact={impact} />)}</div>}
+      </section>
+      <section className="panel">
+        <SectionHeading title="Предложения по изменениям" subtitle="Предложения открываются отдельно для ручной проверки и решения." />
+        {proposals.length ? <div className="event-related-list">{proposals.map(proposal => <a className="event-related-card" key={proposal.id} href={routeHash('proposals', proposal.id)}><span><strong>{proposal.title}</strong><span>Ожидает решения сотрудника</span></span><span className="arrow" aria-hidden="true">→</span></a>)}</div> : <EmptyInline text="Для этого события нет предложений, ожидающих решения." />}
+      </section>
+      {error && <ErrorBanner message={error} />}
+    </section>;
+  }
+
+  if (!overview) return <section className="page-section"><EmptyState title="Сводка недоступна" text="Backend не вернул данные сводки руководителя." /></section>;
+  const activity = overview.activity_30d;
+  return <section className="page-section dashboard-page">
+    {error && <ErrorBanner message={error} onRetry={() => void loadOverview()} />}
+    <section className="panel dashboard-attention">
+      <div className="dashboard-section-heading"><div><span className="eyebrow">РАБОЧИЙ ПРИОРИТЕТ</span><h2>Требуют вашего внимания</h2><p>События и предложения, для которых нужно решение или проверка сотрудника.</p></div><span className="dashboard-total">{overview.attention.total}<small>событий</small></span></div>
+      {items.length ? <div className="record-list">{items.map(item => <a className="record-card dashboard-event-card" key={item.id} href={routeHash('dashboard', item.publication_id)}><span className="record-icon" aria-hidden="true">§</span><span className="record-body"><span className="record-tags"><StatusBadge value={item.status} />{(item.links.proposals?.length ?? 0) > 0 && <StatusBadge value="pending" />}</span><span className="record-title">{item.title}</span><span className="record-summary">{item.action}</span><span className="record-meta">{formatDate(item.detected_at)} · {item.document_ids?.length ?? 0} документов · {item.proposal_ids?.length ?? 0} предложений</span></span><span className="arrow" aria-hidden="true">→</span></a>)}</div> : <EmptyState title="Сейчас нет задач для внимания" text="Backend не вернул событий, требующих решения или проверки. Новые задачи появятся здесь после автоматической обработки." />}
+      {items.length < overview.attention.total && <button className="secondary-button dashboard-more" type="button" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Загружаем…' : 'Показать ещё'}</button>}
+    </section>
+
+    <ComplianceSection compliance={overview.compliance} />
+
+    <section className="panel">
+      <SectionHeading title="Что ClinicOS сделал за последние 30 дней" subtitle={`Период: ${formatDate(activity.period.start)} — ${formatDate(activity.period.end)} (UTC). Счётчики получены из backend.`} />
+      <div className="dashboard-metrics">
+        <DashboardMetric label="Завершённые попытки проверки источника" value={activity.source_checks_completed} href={routeHash('monitoring')} />
+        <DashboardMetric label="Публикаций обработано" value={activity.publications_processed} href={routeHash('publications')} />
+        <DashboardMetric label="Возможных изменений выявлено" value={activity.potentially_applicable_changes} href={routeHash('publications')} />
+        <DashboardMetric label="Предложений подготовлено" value={activity.proposals_prepared} href={routeHash('proposals')} />
+        <DashboardMetric label="Предложений утверждено" value={activity.proposals_approved} href={routeHash('proposals')} />
+        <DashboardMetric label="Версий документов создано" value={activity.document_versions_created} href={routeHash('documents')} />
+      </div>
+    </section>
+    <p className="dashboard-updated">Сводка сформирована: {formatDate(overview.generated_at)}</p>
+  </section>;
+}
+
+function DashboardMetric({ label, value, href }: { label: string; value: number; href: string }) {
+  return <a className="dashboard-metric" href={href}><span>{label}</span><strong>{value}</strong><span className="dashboard-metric-link">Открыть раздел →</span></a>;
+}
+
+function dashboardError(reason: unknown) {
+  if (reason instanceof ApiError) {
+    if (reason.status === 404) return 'Dashboard API недоступен на подключённом backend. Обновите backend до версии с GET /api/dashboard/overview.';
+    return `Не удалось загрузить данные руководителя (HTTP ${reason.status}). Повторите запрос позже.`;
+  }
+  return 'Не удалось связаться с backend. Проверьте подключение и повторите запрос.';
+}
+
+function Monitoring({
+  result,
+  active,
+  starting,
+  restoring,
+  error,
+  notice,
+  pollingError,
+  onStart,
+}: {
+  result: SourceCheckResult | null;
+  active: boolean;
+  starting: boolean;
+  restoring: boolean;
+  error: string;
+  notice: string;
+  pollingError: string;
+  onStart: (fromDate: string, throughDate: string) => Promise<void>;
+}) {
   const [fromDate, setFromDate] = useState('');
   const [throughDate, setThroughDate] = useState('');
-  const [result, setResult] = useState<SourceCheckResult | null>(null);
-  const [publicationCount, setPublicationCount] = useState<number | null>(null);
-  const [publicationRefreshError, setPublicationRefreshError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [validationError, setValidationError] = useState('');
+  const busy = starting || restoring || active;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (fromDate > throughDate) {
-      setError('Дата начала периода должна быть раньше даты окончания.');
+      setValidationError('Дата начала периода должна быть раньше даты окончания.');
       return;
     }
     if (!window.confirm('Проверка обращается к официальному источнику и может запустить обработку публикаций через LLM. Использование LLM может тарифицироваться. Запустить проверку?')) return;
-    setBusy(true);
-    setError('');
-    setPublicationRefreshError('');
-    setPublicationCount(null);
-    try {
-      const checked = await api.sourceCheck(fromDate, throughDate);
-      setResult(checked);
-      onChecked();
-      try {
-        const publications = await api.listPublications();
-        setPublicationCount(publications.length);
-      } catch (reason) {
-        setPublicationCount(null);
-        setPublicationRefreshError(`Проверка завершилась, но список публикаций не обновлён: ${messageOf(reason)}`);
-      }
-    } catch (reason) {
-      setError(messageOf(reason));
-    } finally {
-      setBusy(false);
-    }
+    setValidationError('');
+    await onStart(fromDate, throughDate);
   }
+
+  const statusView = result ? sourceCheckStatusPresentation(result.status) : null;
 
   return (
     <section className="page-section">
@@ -229,24 +502,29 @@ function Monitoring({ onChecked }: { onChecked: () => void }) {
           <label>Дата начала<input type="date" required value={fromDate} onChange={event => setFromDate(event.target.value)} /></label>
           <label>Дата окончания<input type="date" required value={throughDate} onChange={event => setThroughDate(event.target.value)} /></label>
         </div>
+        {validationError && <ErrorBanner message={validationError} />}
         {error && <ErrorBanner message={error} />}
-        <button className="primary-button" type="submit" disabled={busy}>{busy ? 'Выполняется проверка…' : 'Запустить проверку'}</button>
+        <button className="primary-button" type="submit" disabled={busy}>{restoring ? 'Восстанавливаем состояние…' : starting ? 'Запускаем проверку…' : active ? 'Проверка выполняется…' : 'Запустить проверку'}</button>
       </form>
+      {notice && <div className={active ? 'inline-note' : 'success-banner'} role="status">{notice}</div>}
+      {pollingError && <div className="inline-note warning" role="status">Не удалось обновить состояние проверки. Опрос продолжится автоматически: {pollingError}</div>}
       {result && <section className="panel result-panel" aria-live="polite">
         <div className="result-heading">
-          <div><span className="eyebrow">ОТВЕТ BACKEND</span><h2>{checkStatusLabel(result.status)}</h2></div>
+          <div><span className="eyebrow">СОСТОЯНИЕ ПРОВЕРКИ</span><h2>Проверка источника</h2><p className={`source-check-outcome ${statusView?.tone}`} role="status">{statusView?.label}</p><p className="muted">{result.status === 'running' ? 'Задача выполняется в фоне. Состояние обновляется автоматически.' : 'Получен конечный статус от backend.'}</p></div>
           <StatusBadge value={result.status} />
         </div>
         <dl className="data-grid">
-          <DataItem label="Публикаций найдено" value={String(result.publication_count)} />
+          <DataItem label="Публикаций найдено" value={String(result.publication_count ?? 0)} />
+          <DataItem label="Запрошено с" value={result.requested_from || 'Не указано'} />
+          <DataItem label="Запрошено по" value={result.requested_through || 'Не указано'} />
+          <DataItem label="Обработано по" value={result.processed_through || (result.status === 'running' ? 'Обработка ещё не началась' : 'Не указано')} />
           <DataItem label="Охват" value={coverageLabel(result.coverage_state)} />
-          <DataItem label="Период с" value={result.coverage_start || 'Не указан'} />
-          <DataItem label="Охват по" value={result.coverage_through || 'Не подтверждён'} />
         </dl>
-        {result.coverage_message && <div className={`inline-note ${result.coverage_state === 'incomplete' ? 'warning' : ''}`}><strong>Информация об охвате:</strong> {result.coverage_message}</div>}
+        {result.status === 'running' && <div className="inline-note" role="status">Проверка продолжается. Повторный запуск недоступен, пока задача не завершится.</div>}
+        {result.coverage_message && <div className={`inline-note ${result.status === 'incomplete_coverage' || result.coverage_state === 'incomplete' ? 'warning' : ''}`}><strong>Информация об охвате:</strong> {result.coverage_message}</div>}
         {result.error_message && <ErrorBanner message={`Ошибка проверки: ${result.error_message}`} />}
-        {publicationRefreshError && <ErrorBanner message={publicationRefreshError} />}
-        {publicationCount !== null && <p className="muted">Текущих публикаций в списке: {publicationCount}. <a href="#/publications">Открыть публикации</a></p>}
+        {!isSourceCheckTerminal(result.status) && <p className="muted">Проверка ещё не завершена — итоговое состояние и охват могут измениться.</p>}
+        {isSourceCheckTerminal(result.status) && <p className="muted">Список публикаций обновлён. <a href="#/publications">Открыть публикации</a></p>}
       </section>}
     </section>
   );
@@ -377,7 +655,7 @@ function Publications({ id, revision, onChanged }: { id?: string; revision: numb
   </section>;
 }
 
-function Documents({ id, revision, onUploaded }: { id?: string; revision: number; onUploaded: () => void }) {
+function Documents({ id, revision, onUploaded, onChanged }: { id?: string; revision: number; onUploaded: () => void; onChanged: () => void }) {
   const [items, setItems] = useState<ClinicDocument[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [regulatoryActs, setRegulatoryActs] = useState<RegulatoryActOption[]>([]);
@@ -500,15 +778,37 @@ function Documents({ id, revision, onUploaded }: { id?: string; revision: number
         try {
           const publications = await api.listPublications();
           const alreadyProcessed = publications.filter(publication =>
-            publication.analysis_status !== null
+            publication.analysis_status === 'completed'
             && publication.analysis?.affected_act_external_id
             && newlyLinkedIds.includes(publication.analysis.affected_act_external_id),
           );
           setRecheckCandidates(alreadyProcessed);
           if (alreadyProcessed.length > 0) {
-            setActLinkNotice(`Связи сохранены. Найдены ранее обработанные публикации: ${alreadyProcessed.length}. Выберите, какие перепроверить.`);
+            const shouldPrepare = window.confirm(
+              `Связи сохранены. Найдены ранее проанализированные публикации: ${alreadyProcessed.length}. Подготовить предложения для связанных документов? Будет использован сохранённый анализ актов, без повторного скачивания и анализа публикаций. Для оценки внутренних документов backend может вызвать LLM, это может тарифицироваться. Результаты останутся на проверке сотрудника. Продолжить?`,
+            );
+            if (shouldPrepare) {
+              for (const publication of alreadyProcessed) {
+                setRecheckingPublicationId(publication.id);
+                try {
+                  const created = await api.prepareProposals(publication.id);
+                  setRecheckResults(current => ({
+                    ...current,
+                    [publication.id]: created.length > 0
+                      ? `Подготовка завершена: создано предложений — ${created.length}. Они доступны в разделе «Проверить документы».`
+                      : 'Предложений не создано. Это само по себе не подтверждает, что документ не затронут: проверьте результат публикации и ограничения анализа.',
+                  }));
+                } catch (reason) {
+                  setRecheckResults(current => ({ ...current, [publication.id]: `Не удалось подготовить предложения: ${messageOf(reason)}` }));
+                }
+              }
+              setActLinkNotice('Связи сохранены. Проверка публикаций по сохранённому анализу завершена; откройте «Проверить документы» для просмотра результатов.');
+              onChanged();
+            } else {
+              setActLinkNotice(`Связи сохранены. Найдены ${alreadyProcessed.length} ранее проанализированные публикации. Подготовку предложений можно запустить ниже; проверка пока не выполнена.`);
+            }
           } else {
-            setActLinkNotice('Связи сохранены. Ранее обработанные публикации по добавленным актам не найдены.');
+            setActLinkNotice('Связи сохранены. Ранее проанализированные публикации по добавленным актам не найдены; новые публикации будут проверяться при мониторинге.');
           }
         } catch (reason) {
           setActLinkError(`Связи сохранены, но не удалось проверить обработанные публикации: ${messageOf(reason)}`);
@@ -562,15 +862,20 @@ function Documents({ id, revision, onUploaded }: { id?: string; revision: number
     }
   }
 
-  async function recheckPublication(publication: Publication) {
-    if (!window.confirm(`Повторно обработать публикацию «${publication.title}»? Это действие может вызвать тарифицируемый LLM и после анализа подготовить предложение.`)) return;
+  async function prepareSavedAnalysis(publication: Publication) {
+    if (!window.confirm(`Подготовить предложения по публикации «${publication.title}» из сохранённого анализа? Повторного получения и анализа нормативного акта не будет. Оценка внутренних документов может вызвать тарифицируемый LLM. Результаты останутся на проверке сотрудника.`)) return;
     setRecheckingPublicationId(publication.id); setActLinkError('');
     try {
-      const updated = await api.retryPublication(publication.id);
-      setRecheckCandidates(current => current.map(item => item.id === updated.id ? updated : item));
-      setRecheckResults(current => ({ ...current, [updated.id]: `Обработка завершена. Состояние backend: ${statusLabel(updated.processing_state)}.` }));
+      const created = await api.prepareProposals(publication.id);
+      setRecheckResults(current => ({
+        ...current,
+        [publication.id]: created.length > 0
+          ? `Подготовка завершена: создано предложений — ${created.length}. Они доступны в разделе «Проверить документы».`
+          : 'Предложений не создано. Это само по себе не подтверждает, что документ не затронут: проверьте результат публикации и ограничения анализа.',
+      }));
+      onChanged();
     } catch (reason) {
-      setActLinkError(`Не удалось перепроверить публикацию «${publication.title}»: ${messageOf(reason)}`);
+      setRecheckResults(current => ({ ...current, [publication.id]: `Не удалось подготовить предложения: ${messageOf(reason)}` }));
     } finally {
       setRecheckingPublicationId(null);
     }
@@ -629,13 +934,13 @@ function Documents({ id, revision, onUploaded }: { id?: string; revision: number
         {actLinkError && <ErrorBanner message={actLinkError} />}
       </section>
       {recheckCandidates.length > 0 && <section className="panel">
-        <SectionHeading title="Ранее обработанные публикации" subtitle="Связь документа не запускает повторный анализ автоматически." />
-        <p className="muted">Выберите публикации, которые нужно перепроверить с учётом новой связи. Повторный запуск может вызвать тарифицируемый LLM; backend также может подготовить предложения.</p>
+        <SectionHeading title="Публикации по новым связям" subtitle="Используется сохранённый анализ нормативных публикаций." />
+        <p className="muted">Проверка внутренних документов может вызвать тарифицируемый LLM. Предложения требуют решения сотрудника.</p>
         <div className="impact-list">{recheckCandidates.map(publication => <article className="impact-card recheck-card" key={publication.id}>
           <div className="fact-meta"><strong>{publication.title}</strong><StatusBadge value={publication.analysis_status || publication.processing_state} /></div>
           {recheckResults[publication.id]
             ? <p role="status">{recheckResults[publication.id]}</p>
-            : <button type="button" className="secondary-button" disabled={recheckingPublicationId !== null} onClick={() => void recheckPublication(publication)}>{recheckingPublicationId === publication.id ? 'Перепроверяем…' : 'Перепроверить публикацию'}</button>}
+            : <button type="button" className="secondary-button" disabled={recheckingPublicationId !== null} onClick={() => void prepareSavedAnalysis(publication)}>{recheckingPublicationId === publication.id ? 'Готовим предложения…' : 'Подготовить предложения'}</button>}
         </article>)}</div>
       </section>}
       <section className="panel"><SectionHeading title="Версии документа" subtitle="Скачивание доступно только для версий с DOCX-ссылкой от backend." />{document.versions?.length ? <div className="version-list">{document.versions.map(version => <VersionCard key={version.version_number} documentId={document.id} documentTitle={document.title} version={version} current={version.version_number === document.current_version} />)}</div> : <EmptyInline text="Backend не вернул версии документа." />}</section>
@@ -864,12 +1169,14 @@ function statusLabel(value: string | null | undefined): string {
   if (!value) return 'Не указано';
   const labels: Record<string, string> = {
     pending: 'Ожидает проверки', accepted: 'Принято', rejected: 'Отклонено',
+    pending_review: 'Требует решения',
     withdrawn: 'Снято с рассмотрения — документ в архиве',
     checked_no_changes: 'Проверено, без изменений', publications_found: 'Найдены публикации',
     incomplete_coverage: 'Неполный охват', failed: 'Ошибка', running: 'Выполняется',
     source_reported_complete: 'Источник сообщил о полном охвате', incomplete: 'Неполный охват',
     not_reported: 'Охват не указан', unavailable: 'Недоступно',
     linked: 'Связано', needs_review: 'Требует проверки', unlinked: 'Связь не установлена',
+    proposal_pending: 'Есть предложение на согласование', linked_to_changed_act: 'Связан с изменённым актом',
     text_layer: 'Текстовый слой PDF', ocr_completed: 'Распознано через OCR',
     analysis_not_run: 'Анализ не запускался', not_run: 'Не запускался', completed: 'Завершён', not_configured: 'Не настроен',
     requires_change: 'Требует изменения', potentially_affected: 'Возможно затронут', not_affected: 'Не затронут',
@@ -884,21 +1191,10 @@ function statusLabel(value: string | null | undefined): string {
 }
 
 function statusTone(value: string | null | undefined): string {
-  if (value === 'pending' || value === 'needs_review' || value === 'incomplete_coverage' || value === 'incomplete' || value === 'potentially_affected') return 'caution';
+  if (value === 'pending' || value === 'pending_review' || value === 'needs_review' || value === 'proposal_pending' || value === 'incomplete_coverage' || value === 'incomplete' || value === 'potentially_affected') return 'caution';
   if (value === 'accepted' || value === 'completed' || value === 'checked_no_changes' || value === 'source_reported_complete' || value === 'linked' || value === 'requires_change') return 'positive';
   if (value === 'rejected' || value === 'withdrawn' || value === 'failed' || value === 'unavailable' || value === 'not_affected') return 'neutral';
   return 'neutral';
-}
-
-function checkStatusLabel(status: string) {
-  const labels: Record<string, string> = {
-    running: 'Проверка выполняется',
-    checked_no_changes: 'Проверка завершена, изменений не найдено',
-    publications_found: 'Публикации найдены',
-    incomplete_coverage: 'Проверка завершена с неполным охватом',
-    failed: 'Проверка завершилась ошибкой',
-  };
-  return labels[status] || `Результат: ${statusLabel(status)}`;
 }
 
 function coverageLabel(state: string) {

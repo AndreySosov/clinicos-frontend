@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readRoute, routeHash, type Section } from './routes';
 
 describe('menu and detail routes', () => {
-  const sections: Section[] = ['monitoring', 'publications', 'documents', 'proposals'];
+  const sections: Section[] = ['dashboard', 'monitoring', 'publications', 'documents', 'proposals', 'legal-acts'];
 
   it.each(sections)('opens the %s section from its menu hash', section => {
     expect(readRoute(`#/${section}`)).toEqual({ section, id: undefined });
@@ -14,8 +14,12 @@ describe('menu and detail routes', () => {
     expect(readRoute(hash)).toEqual({ section: 'publications', id: 'publication/with space' });
   });
 
-  it('keeps the review queue as the fallback for an empty or unknown hash', () => {
-    expect(readRoute('')).toEqual({ section: 'proposals', id: undefined });
-    expect(readRoute('#/unknown')).toEqual({ section: 'proposals', id: undefined });
+  it('opens a legal act detail from a catalog record', () => {
+    expect(readRoute(routeHash('legal-acts', 'act/with space'))).toEqual({ section: 'legal-acts', id: 'act/with space' });
+  });
+
+  it('opens the manager dashboard by default and for unknown hashes', () => {
+    expect(readRoute('')).toEqual({ section: 'dashboard', id: undefined });
+    expect(readRoute('#/unknown')).toEqual({ section: 'dashboard', id: undefined });
   });
 });
