@@ -12,6 +12,8 @@ export type SourceFact = SourceQuote & {
 };
 
 export type DocumentImpact = {
+  document_id?: string;
+  document_version_id?: string;
   document_external_key?: string;
   document_title?: string;
   impact_status?: string;
@@ -20,6 +22,35 @@ export type DocumentImpact = {
   needs_review?: boolean;
   publication_url?: string;
   source_facts?: SourceFact[];
+  document_excerpt?: string | null;
+  changed_provision?: string | null;
+  uncertainty_reason?: string | null;
+  verified_requirement_context?: { title?: string; text?: string; [key: string]: unknown } | null;
+};
+
+export type ImpactReviewDecision = {
+  id: string;
+  analysis_result_id: string;
+  document_id: string;
+  document_version_id: string;
+  decision: 'no_issue_found' | 'document_change_required' | 'process_change_required' | 'more_information_required';
+  rationale: string;
+  reviewer_user_id: string;
+  decided_at: string;
+  evidence_description: string | null;
+  evidence_links: string[];
+};
+
+export type ImpactReviewRecord = {
+  analysis_result_id: string;
+  publication_id: string;
+  document_id: string;
+  document_version_id: string;
+  document_version_number: number;
+  document_title: string;
+  impact: DocumentImpact | null;
+  current: ImpactReviewDecision | null;
+  history: ImpactReviewDecision[];
 };
 
 export type Publication = {
@@ -333,6 +364,18 @@ export const api = {
   logout: () => request<{ status: string }>('/api/auth/logout', { method: 'POST' }),
   listPublications: () => request<Publication[]>('/api/publications'),
   getPublication: (id: string) => request<Publication>(`/api/publications/${encodeURIComponent(id)}`),
+  listImpactReviews: (publicationId: string) => request<ImpactReviewRecord[]>(
+    `/api/impact-reviews/publications/${encodeURIComponent(publicationId)}`,
+  ),
+  saveImpactReview: (publicationId: string, resultId: string, payload: {
+    decision: ImpactReviewDecision['decision'];
+    rationale: string;
+    evidence_description?: string;
+    evidence_links: string[];
+  }) => request(`/api/impact-reviews/publications/${encodeURIComponent(publicationId)}/${encodeURIComponent(resultId)}`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
   retryPublication: (id: string) => request<Publication>(`/api/publications/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
   prepareProposals: (id: string) => request<Proposal[]>(`/api/publications/${encodeURIComponent(id)}/proposals`, { method: 'POST' }),
   sourceCheck: (fromDate: string, throughDate: string) => request<SourceCheckResult>('/api/source-checks', {

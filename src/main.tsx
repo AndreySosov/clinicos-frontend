@@ -9,6 +9,8 @@ import {
   type DashboardAttentionItem,
   type DashboardOverview,
   type DocumentImpact,
+  type ImpactReviewDecision,
+  type ImpactReviewRecord,
   type DocumentVersion,
   type Publication,
   type Proposal,
@@ -302,6 +304,7 @@ function Dashboard({ id, revision }: { id?: string; revision: number }) {
   const [items, setItems] = useState<DashboardAttentionItem[]>([]);
   const [event, setEvent] = useState<DashboardAttentionItem | null>(null);
   const [publication, setPublication] = useState<Publication | null>(null);
+  const [impactReviews, setImpactReviews] = useState<ImpactReviewRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
@@ -334,6 +337,7 @@ function Dashboard({ id, revision }: { id?: string; revision: number }) {
     setError('');
     setEvent(null);
     setPublication(null);
+    setImpactReviews([]);
     try {
       let offset = 0;
       let found: DashboardAttentionItem | undefined;
@@ -351,7 +355,12 @@ function Dashboard({ id, revision }: { id?: string; revision: number }) {
       }
       setEvent(found);
       setOverview(dashboard);
-      setPublication(await api.getPublication(found.publication_id));
+      const [publicationResult, reviewResults] = await Promise.all([
+        api.getPublication(found.publication_id),
+        api.listImpactReviews(found.publication_id),
+      ]);
+      setPublication(publicationResult);
+      setImpactReviews(reviewResults);
     } catch (reason) {
       setError(dashboardError(reason));
     } finally { setLoading(false); }
@@ -396,9 +405,16 @@ function Dashboard({ id, revision }: { id?: string; revision: number }) {
         {publication.analysis?.source_quotes?.length ? <><SectionHeading title="Цитаты из источника" subtitle="Цитаты переданы backend и требуют сверки с первоисточником." /><QuoteList quotes={publication.analysis.source_quotes} fallbackUrl={publication.source_url} /></> : <EmptyInline text="Цитаты источника не предоставлены." />}
       </section>
       <section className="panel">
-        <SectionHeading title="Затронутые документы" subtitle="Статусы показывают результат автоматической оценки, а не юридическое заключение." />
+        <SectionHeading title="Результат экспертной проверки" subtitle="Решения относятся к результату анализа конкретной версии документа и сохраняются отдельно от автоматической оценки." />
         {documents.length ? <div className="event-related-list">{documents.map(document => <a className="event-related-card" key={document.id} href={routeHash('documents', document.id)}><span><strong>{document.title}</strong><span>{document.description || 'Связанный документ клиники'}</span></span><StatusBadge value={document.status || 'needs_review'} /></a>)}</div> : <EmptyInline text="Связанные документы не перечислены в ответе dashboard API." />}
-        {publication.document_impacts.length > 0 && <div className="impact-list">{publication.document_impacts.map((impact, index) => <ImpactCard key={`${impact.document_title || 'doc'}-${index}`} impact={impact} />)}</div>}
+        {publication.document_impacts.length > 0 && <div className="impact-list">{publication.document_impacts.map((impact, index) => {
+          const review = impactReviews.find(item => item.document_id === impact.document_id && item.document_version_id === impact.document_version_id);
+          return <ImpactReviewCard key={`${impact.document_id || impact.document_title || 'doc'}-${index}`} publicationId={publication.id} impact={impact} review={review} onSaved={async () => {
+            setImpactReviews(await api.listImpactReviews(publication.id));
+            await loadOverview();
+          }} />;
+        })}</div>}
+        {impactReviews.filter(review => !publication.document_impacts.some(impact => impact.document_id === review.document_id && impact.document_version_id === review.document_version_id)).map(review => <article className="impact-card" key={review.analysis_result_id}><div className="fact-meta"><strong>Предыдущий результат · {review.document_title} · версия {review.document_version_number}</strong>{review.current && <StatusBadge value={review.current.decision} />}</div>{review.current && <><p>{review.current.rationale}</p><small>Проверяющий {review.current.reviewer_user_id} · {formatDate(review.current.decided_at)}</small></>}{review.history.length > 1 && <details><summary>История решений ({review.history.length})</summary>{review.history.slice(0, -1).map(item => <p key={item.id}>{statusLabel(item.decision)} · {item.rationale} · {formatDate(item.decided_at)}</p>)}</details>}</article>)}
       </section>
       <section className="panel">
         <SectionHeading title="Предложения по изменениям" subtitle="Предложения открываются отдельно для ручной проверки и решения." />
@@ -1125,6 +1141,80 @@ function ImpactCard({ impact }: { impact: DocumentImpact }) {
   return <article className="impact-card"><div className="fact-meta"><strong>{impact.document_title || 'Документ клиники'}</strong>{impact.change_status && <StatusBadge value={impact.change_status} />}</div>{impact.impact_summary && <p>{impact.impact_summary}</p>}<div className="impact-status">Оценка: {statusLabel(impact.change_status || impact.impact_status)}{impact.needs_review ? ' · требует проверки человеком' : ''}</div></article>;
 }
 
+function ImpactReviewCard({ publicationId, impact, review, onSaved }: {
+  publicationId: string;
+  impact: DocumentImpact;
+  review?: ImpactReviewRecord;
+  onSaved: () => Promise<void>;
+}) {
+  const [decision, setDecision] = useState<ImpactReviewDecision['decision']>('no_issue_found');
+  const [rationale, setRationale] = useState('');
+  const [evidenceDescription, setEvidenceDescription] = useState('');
+  const [evidenceLinks, setEvidenceLinks] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const requiresReview = impact.impact_status === 'needs_review' || impact.change_status === 'potentially_affected';
+  const requirement = impact.verified_requirement_context;
+  const requirementTitle = requirement && typeof requirement.title === 'string' ? requirement.title : '';
+  const current = review?.current;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!review || !rationale.trim()) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.saveImpactReview(publicationId, review.analysis_result_id, {
+        decision,
+        rationale: rationale.trim(),
+        evidence_description: evidenceDescription.trim() || undefined,
+        evidence_links: evidenceLinks.split('\n').map(link => link.trim()).filter(Boolean),
+      });
+      setRationale('');
+      setEvidenceDescription('');
+      setEvidenceLinks('');
+      await onSaved();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Не удалось сохранить решение.');
+    } finally { setBusy(false); }
+  }
+
+  return <article className="impact-card">
+    <div className="fact-meta"><strong>{impact.document_title || 'Документ клиники'}</strong><StatusBadge value={current?.decision || impact.change_status || impact.impact_status || 'needs_review'} /></div>
+    {requirementTitle && <p><strong>Проверяемое требование:</strong> {requirementTitle}</p>}
+    {impact.impact_summary && <p><strong>Почему система отметила документ:</strong> {impact.impact_summary}</p>}
+    {impact.document_excerpt && <blockquote>Фрагмент документа: «{impact.document_excerpt}»</blockquote>}
+    {impact.uncertainty_reason && <p className="legal-uncertainty"><strong>Нужно уточнить:</strong> {impact.uncertainty_reason}</p>}
+    {impact.publication_url && <p><a href={impact.publication_url} target="_blank" rel="noreferrer">Нормативный источник ↗</a></p>}
+    {impact.source_facts?.length ? <div>{impact.source_facts.slice(0, 3).map((fact, index) => <p key={index}><strong>Основание:</strong> {fact.fact || fact.quote || 'Факт источника'}{fact.page ? ` · стр. ${fact.page}` : ''}</p>)}</div> : null}
+    {current && <div className="impact-review-history">
+      <strong>Текущий вывод: {statusLabel(current.decision)}</strong>
+      <p>{current.rationale}</p>
+      <small>Проверяющий {current.reviewer_user_id} · {formatDate(current.decided_at)}</small>
+      {current.evidence_description && <p>Проверенные материалы: {current.evidence_description}</p>}
+      {current.evidence_links.map(link => <p key={link}><a href={link} target="_blank" rel="noreferrer">Материал ↗</a></p>)}
+      {review && review.history.length > 1 && <details><summary>История решений ({review.history.length})</summary>{review.history.slice(0, -1).map(item => <p key={item.id}>{statusLabel(item.decision)} · {item.rationale} · {formatDate(item.decided_at)}</p>)}</details>}
+    </div>}
+    {!review && requiresReview && <p className="legal-uncertainty">Результат анализа версии не содержит идентификатора документа и версии; сохранить экспертное решение нельзя.</p>}
+    {requiresReview && review && <form className="form-panel impact-review-form" onSubmit={event => void submit(event)}>
+      <label>Результат проверки<select value={decision} onChange={event => setDecision(event.target.value as ImpactReviewDecision['decision'])}>
+        <option value="no_issue_found">Несоответствие не подтверждено</option>
+        <option value="document_change_required">Требуется изменение документа</option>
+        <option value="process_change_required">Требуется изменение процесса</option>
+        <option value="more_information_required">Нужно больше сведений</option>
+      </select></label>
+      <label>Обоснование<textarea required minLength={1} maxLength={10000} value={rationale} onChange={event => setRationale(event.target.value)} /></label>
+      <label>Проверенные материалы<textarea maxLength={5000} value={evidenceDescription} onChange={event => setEvidenceDescription(event.target.value)} placeholder="Описание доказательств, если есть" /></label>
+      <label>Ссылки на материалы<textarea value={evidenceLinks} onChange={event => setEvidenceLinks(event.target.value)} placeholder="По одной ссылке на строку" /></label>
+      {decision === 'document_change_required' && <p className="legal-uncertainty">Это фиксирует необходимость правки. DOCX-кандидат не создаётся и не утверждается автоматически; используйте отдельное существующее согласование предложения.</p>}
+      {decision === 'process_change_required' && <p className="legal-uncertainty">Это решение фиксирует необходимость изменения процесса и не отмечает вопрос как устранённый.</p>}
+      {decision === 'more_information_required' && <p className="legal-uncertainty">Оставьте в обосновании перечень сведений, которые ещё нужно получить. Проверка останется в активной очереди.</p>}
+      {error && <ErrorBanner message={error} />}
+      <button className="primary-button" type="submit" disabled={busy || !rationale.trim()}>{busy ? 'Сохраняем…' : current ? 'Сохранить новое решение' : 'Сохранить решение'}</button>
+    </form>}
+  </article>;
+}
+
 function SectionHeading({ title, subtitle }: { title: string; subtitle?: string }) {
   return <div className="section-heading"><div className="section-mark" aria-hidden="true">•</div><div><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div></div>;
 }
@@ -1170,6 +1260,10 @@ function statusLabel(value: string | null | undefined): string {
   const labels: Record<string, string> = {
     pending: 'Ожидает проверки', accepted: 'Принято', rejected: 'Отклонено',
     pending_review: 'Требует решения',
+    no_issue_found: 'Несоответствие не подтверждено',
+    document_change_required: 'Требуется изменение документа',
+    process_change_required: 'Требуется изменение процесса',
+    more_information_required: 'Нужно больше сведений',
     withdrawn: 'Снято с рассмотрения — документ в архиве',
     checked_no_changes: 'Проверено, без изменений', publications_found: 'Найдены публикации',
     incomplete_coverage: 'Неполный охват', failed: 'Ошибка', running: 'Выполняется',
