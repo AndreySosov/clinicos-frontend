@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   api,
   ApiError,
+  hasAccessToken,
   setAccessToken,
   subscribeToUnauthorized,
   type ClinicDocument,
@@ -44,6 +45,7 @@ function navigate(section: Section, id?: string) {
 function App() {
   const [route, setRoute] = useState(() => readRoute(location.hash));
   const [identity, setIdentity] = useState<{ email: string; organization: string } | null>(null);
+  const [restoringSession, setRestoringSession] = useState(() => hasAccessToken());
   const [publicationRevision, setPublicationRevision] = useState(0);
   const [proposalRevision, setProposalRevision] = useState(0);
   const [documentRevision, setDocumentRevision] = useState(0);
@@ -68,6 +70,21 @@ function App() {
     setSourceCheckResult(null);
     setSourceCheckPollingError('');
   }), []);
+
+  useEffect(() => {
+    if (!hasAccessToken()) return;
+    let cancelled = false;
+    void api.me().then(currentUser => {
+      if (!cancelled) {
+        setIdentity({ email: currentUser.email, organization: currentUser.organization });
+      }
+    }).catch(() => {
+      // A 401 clears the token in the API client; transient API errors keep it for retry.
+    }).finally(() => {
+      if (!cancelled) setRestoringSession(false);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     if (!identity) return;
@@ -187,6 +204,9 @@ function App() {
     return sections.find(item => item.id === route.section)?.label ?? 'Проверка предложений';
   }, [route]);
 
+  if (restoringSession) {
+    return <main className="auth-screen"><section className="auth-card" role="status">Проверяем сохранённую сессию…</section></main>;
+  }
   if (!identity) return <LoginScreen onLogin={signIn} />;
 
   return (

@@ -308,10 +308,29 @@ export class ApiError extends Error {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 const unauthorizedListeners = new Set<() => void>();
-let accessToken: string | null = null;
+const ACCESS_TOKEN_STORAGE_KEY = 'clinicos.accessToken';
+
+function readStoredAccessToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try { return window.sessionStorage.getItem(ACCESS_TOKEN_STORAGE_KEY); }
+  catch { return null; }
+}
+
+let accessToken: string | null = readStoredAccessToken();
+
+export function hasAccessToken() {
+  return accessToken !== null;
+}
 
 export function setAccessToken(token: string | null) {
   accessToken = token;
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) window.sessionStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, token);
+    else window.sessionStorage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+  } catch {
+    // Keep the in-memory session if browser storage is unavailable.
+  }
 }
 
 export function subscribeToUnauthorized(listener: () => void) {
@@ -320,7 +339,7 @@ export function subscribeToUnauthorized(listener: () => void) {
 }
 
 function handleUnauthorized(isLoginRequest: boolean) {
-  accessToken = null;
+  setAccessToken(null);
   if (!isLoginRequest) unauthorizedListeners.forEach(listener => listener());
 }
 
