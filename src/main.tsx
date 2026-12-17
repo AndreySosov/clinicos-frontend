@@ -105,8 +105,8 @@ function App() {
       setSourceCheckNotice(check && !isSourceCheckTerminal(check.status)
         ? 'Найдена активная проверка. Восстановили её состояние и продолжаем опрос.'
         : '');
-    }).catch(reason => {
-      if (!cancelled) setSourceCheckError(messageOf(reason));
+    }).catch(() => {
+      if (!cancelled) setSourceCheckError('Не удалось восстановить состояние проверки. Обновите страницу и попробуйте ещё раз.');
     }).finally(() => {
       if (!cancelled) setSourceCheckRestoring(false);
     });
@@ -122,11 +122,7 @@ function App() {
         setSourceCheckResult(check);
         setSourceCheckPollingError('');
       },
-      onError: reason => setSourceCheckPollingError(
-        reason instanceof ApiError
-          ? reason.message
-          : 'Не удалось получить состояние проверки. Повторим запрос автоматически.',
-      ),
+      onError: () => setSourceCheckPollingError('Не удалось обновить состояние проверки. Повторим запрос автоматически.'),
       onFinished: check => {
         setSourceCheckId(currentId => currentId === check.id ? null : currentId);
         setSourceCheckResult(check);
@@ -162,8 +158,8 @@ function App() {
       } else {
         setSourceCheckId(check.id);
       }
-    } catch (reason) {
-      setSourceCheckError(messageOf(reason));
+    } catch {
+      setSourceCheckError('Не удалось запустить проверку. Проверьте соединение и попробуйте позже.');
     } finally {
       setSourceCheckStarting(false);
     }
@@ -518,8 +514,8 @@ function Monitoring({
           setHistory(result);
           setHistoryError('');
         }
-      } catch (reason) {
-        if (!cancelled) setHistoryError(messageOf(reason));
+      } catch {
+        if (!cancelled) setHistoryError('Не удалось загрузить историю. Попробуйте обновить страницу.');
       } finally {
         if (!cancelled) setHistoryLoading(false);
       }
@@ -541,8 +537,8 @@ function Monitoring({
       setHistory(current => current
         ? { ...next, items: [...current.items, ...next.items] }
         : next);
-    } catch (reason) {
-      setHistoryError(messageOf(reason));
+    } catch {
+      setHistoryError('Не удалось загрузить историю. Попробуйте ещё раз.');
     } finally {
       setHistoryLoadingMore(false);
     }
@@ -586,14 +582,17 @@ function Monitoring({
         {!historyLoading && !historyError && history?.items.length === 0 && <p className="empty-inline">Запусков ещё нет. Первый автоматический запуск появится после старта backend.</p>}
         {history?.items.length ? <div className="source-check-history-list">
           {history.items.map(check => {
-            const checkStatus = sourceCheckStatusPresentation(check.status);
             return <article className="source-check-history-item" key={check.id}>
               <div className="source-check-history-heading"><strong>{check.started_at ? formatDate(check.started_at) : 'Время не указано'}</strong><StatusBadge value={check.status} /></div>
-              <p className="source-check-history-meta">Период: {check.requested_from || 'не указан'} — {check.requested_through || 'не указан'} · найдено публикаций: {check.publication_count}</p>
-              {check.finished_at && <p className="source-check-history-meta">Завершена: {formatDate(check.finished_at)}</p>}
-              {check.processed_through && <p className="source-check-history-meta">Обработано по: {check.processed_through} · охват: {coverageLabel(check.coverage_state)}</p>}
+              {check.status === 'cancelled'
+                ? <p className="source-check-history-meta">Запуск остановлен; его результаты не учитываются.</p>
+                : <>
+                  <p className="source-check-history-meta">Период: {check.requested_from || 'не указан'} — {check.requested_through || 'не указан'} · найдено публикаций: {check.publication_count}</p>
+                  {check.finished_at && <p className="source-check-history-meta">Завершена: {formatDate(check.finished_at)}</p>}
+                  {check.processed_through && <p className="source-check-history-meta">Обработано по: {check.processed_through} · охват: {coverageLabel(check.coverage_state)}</p>}
+                </>}
               {check.coverage_message && <p className="source-check-history-meta">{check.coverage_message}</p>}
-              {check.error_message && <div className="inline-note error" role="alert"><strong>{check.error_code || checkStatus.label}:</strong> {check.error_message}</div>}
+              {check.error_message && <div className="inline-note error" role="alert">{check.error_message}</div>}
             </article>;
           })}
         </div> : null}
@@ -620,17 +619,18 @@ function Monitoring({
           <StatusBadge value={result.status} />
         </div>
         <dl className="data-grid">
-          <DataItem label="Публикаций найдено" value={String(result.publication_count ?? 0)} />
+          <DataItem label={result.status === 'cancelled' ? 'Результаты запуска' : 'Публикаций найдено'} value={result.status === 'cancelled' ? 'Не учитываются' : String(result.publication_count ?? 0)} />
           <DataItem label="Запрошено с" value={result.requested_from || 'Не указано'} />
           <DataItem label="Запрошено по" value={result.requested_through || 'Не указано'} />
           <DataItem label="Обработано по" value={result.processed_through || (result.status === 'running' ? 'Обработка ещё не началась' : 'Не указано')} />
           <DataItem label="Охват" value={coverageLabel(result.coverage_state)} />
         </dl>
         {result.status === 'running' && <div className="inline-note" role="status">Проверка продолжается. Повторный запуск недоступен, пока задача не завершится.</div>}
+        {result.status === 'cancelled' && <div className="inline-note warning" role="status">Этот запуск остановлен. Его найденные записи не учитываются.</div>}
         {result.coverage_message && <div className={`inline-note ${result.status === 'incomplete_coverage' || result.coverage_state === 'incomplete' ? 'warning' : ''}`}><strong>Информация об охвате:</strong> {result.coverage_message}</div>}
         {result.error_message && <ErrorBanner message={`Ошибка проверки: ${result.error_message}`} />}
         {!isSourceCheckTerminal(result.status) && <p className="muted">Проверка ещё не завершена — итоговое состояние и охват могут измениться.</p>}
-        {isSourceCheckTerminal(result.status) && <p className="muted">Список публикаций обновлён. <a href="#/publications">Открыть публикации</a></p>}
+        {['checked_no_changes', 'publications_found', 'incomplete_coverage'].includes(result.status) && <p className="muted">Список публикаций обновлён. <a href="#/publications">Открыть публикации</a></p>}
       </section>}
     </section>
   );
@@ -1356,7 +1356,7 @@ function statusLabel(value: string | null | undefined): string {
     more_information_required: 'Нужно больше сведений',
     withdrawn: 'Снято с рассмотрения — документ в архиве',
     checked_no_changes: 'Проверено, без изменений', publications_found: 'Найдены публикации',
-    incomplete_coverage: 'Неполный охват', failed: 'Ошибка', running: 'Выполняется',
+    incomplete_coverage: 'Неполный охват', failed: 'Ошибка', running: 'Выполняется', cancelled: 'Запуск отменён',
     source_reported_complete: 'Источник сообщил о полном охвате', incomplete: 'Неполный охват',
     not_reported: 'Охват не указан', unavailable: 'Недоступно',
     linked: 'Связано', needs_review: 'Требует проверки', unlinked: 'Связь не установлена',
@@ -1375,7 +1375,7 @@ function statusLabel(value: string | null | undefined): string {
 }
 
 function statusTone(value: string | null | undefined): string {
-  if (value === 'pending' || value === 'pending_review' || value === 'needs_review' || value === 'proposal_pending' || value === 'incomplete_coverage' || value === 'incomplete' || value === 'potentially_affected') return 'caution';
+  if (value === 'pending' || value === 'pending_review' || value === 'needs_review' || value === 'proposal_pending' || value === 'incomplete_coverage' || value === 'incomplete' || value === 'potentially_affected' || value === 'cancelled') return 'caution';
   if (value === 'accepted' || value === 'completed' || value === 'checked_no_changes' || value === 'source_reported_complete' || value === 'linked' || value === 'requires_change') return 'positive';
   if (value === 'rejected' || value === 'withdrawn' || value === 'failed' || value === 'unavailable' || value === 'not_affected') return 'neutral';
   return 'neutral';

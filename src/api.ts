@@ -136,7 +136,6 @@ export type SourceCheckResult = {
   requested_through: string | null;
   processed_through: string | null;
   publication_count: number;
-  error_code?: string | null;
   error_message: string | null;
   coverage_start: string | null;
   coverage_through: string | null;

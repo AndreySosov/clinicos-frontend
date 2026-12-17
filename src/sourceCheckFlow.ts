@@ -9,6 +9,7 @@ const terminalStatuses = new Set([
   'publications_found',
   'incomplete_coverage',
   'failed',
+  'cancelled',
 ]);
 
 export function isSourceCheckTerminal(status: string) {
@@ -22,6 +23,7 @@ export function sourceCheckStatusPresentation(status: string) {
     publications_found: { label: 'Публикации найдены', tone: 'success' },
     incomplete_coverage: { label: 'Проверка завершена с неполным охватом', tone: 'warning' },
     failed: { label: 'Проверка завершилась ошибкой', tone: 'error' },
+    cancelled: { label: 'Запуск отменён', tone: 'warning' },
   };
   return presentations[status] ?? { label: `Результат: ${statusLabel(status)}`, tone: 'warning' as const };
 }
