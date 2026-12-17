@@ -24,7 +24,7 @@ import { createDocumentUploadFormData, filterRegulatoryActs, validateDocumentUpl
 import { ComplianceSection } from './ComplianceSection';
 import { LegalActs } from './LegalActs';
 import { readRoute, routeHash, type Route, type Section } from './routes';
-import { isSourceCheckTerminal, sourceCheckStatusPresentation, startOrJoinSourceCheck, startSourceCheckPolling } from './sourceCheckFlow';
+import { isSourceCheckTerminal, MAX_SOURCE_CHECK_DAYS, sourceCheckCompletionNotice, sourceCheckStatusPresentation, startOrJoinSourceCheck, startSourceCheckPolling } from './sourceCheckFlow';
 import './style.css';
 
 const sections: { id: Section; label: string; icon: string }[] = [
@@ -131,7 +131,7 @@ function App() {
         setSourceCheckId(currentId => currentId === check.id ? null : currentId);
         setSourceCheckResult(check);
         setSourceCheckPollingError('');
-        setSourceCheckNotice('Проверка завершена. Список публикаций будет обновлён.');
+        setSourceCheckNotice(sourceCheckCompletionNotice(check.status));
         setPublicationRevision(value => value + 1);
         setDashboardRevision(value => value + 1);
       },
@@ -158,7 +158,7 @@ function App() {
         setSourceCheckId(null);
         setPublicationRevision(value => value + 1);
         setDashboardRevision(value => value + 1);
-        setSourceCheckNotice('Проверка завершена. Список публикаций будет обновлён.');
+        setSourceCheckNotice(sourceCheckCompletionNotice(check.status));
       } else {
         setSourceCheckId(check.id);
       }
@@ -513,6 +513,11 @@ function Monitoring({
       setValidationError('Дата начала периода должна быть раньше даты окончания.');
       return;
     }
+    const requestedDays = Math.floor((Date.parse(throughDate) - Date.parse(fromDate)) / 86_400_000) + 1;
+    if (requestedDays > MAX_SOURCE_CHECK_DAYS) {
+      setValidationError(`Одна проверка охватывает не более ${MAX_SOURCE_CHECK_DAYS} календарных дней. Разбейте период на несколько запусков.`);
+      return;
+    }
     if (!window.confirm('Проверка обращается к официальному источнику и может запустить обработку публикаций через LLM. Использование LLM может тарифицироваться. Запустить проверку?')) return;
     setValidationError('');
     await onStart(fromDate, throughDate);
@@ -531,7 +536,7 @@ function Monitoring({
       </div>
       <div className="warning-callout" role="note">
         <strong>Перед запуском</strong>
-        <p>Запрос обращается к официальному порталу. Обработка найденных публикаций может вызвать LLM, и такой вызов может тарифицироваться. Проверка использует настроенный на backend список отслеживаемых актов; API управления watchlist в этой версии нет. Результат автоматического анализа — подсказка для проверки, а не юридическое заключение.</p>
+        <p>Запрос обращается к официальному порталу. Одна проверка охватывает не более {MAX_SOURCE_CHECK_DAYS} календарных дней. Проверка сохраняет точные ссылки на акты из списка отслеживания и узкие федеральные акты по медицинскому предмету; похожие слова или общее ведомство сами по себе не создают событие. Повторный анализ выбранной публикации может вызвать тарифицируемый LLM-вызов.</p>
       </div>
       <form className="panel form-panel" onSubmit={submit}>
         <div className="form-grid">

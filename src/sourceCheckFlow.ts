@@ -2,6 +2,7 @@ import type { SourceCheckResult } from './api';
 import { ApiError } from './api';
 
 export const SOURCE_CHECK_POLL_INTERVAL_MS = 2500;
+export const MAX_SOURCE_CHECK_DAYS = 31;
 
 const terminalStatuses = new Set([
   'checked_no_changes',
@@ -23,6 +24,12 @@ export function sourceCheckStatusPresentation(status: string) {
     failed: { label: 'Проверка завершилась ошибкой', tone: 'error' },
   };
   return presentations[status] ?? { label: `Результат: ${statusLabel(status)}`, tone: 'warning' as const };
+}
+
+export function sourceCheckCompletionNotice(status: string) {
+  if (status === 'checked_no_changes') return 'Проверка завершена. Изменений не найдено.';
+  if (status === 'publications_found') return 'Проверка завершена. Найденные публикации доступны в списке.';
+  return '';
 }
 
 export function statusLabel(status: string) {
