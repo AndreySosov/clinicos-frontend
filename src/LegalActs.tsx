@@ -289,7 +289,7 @@ function LegalActPublications({ items }: { items: Publication[] }) {
 
 function LegalActDocuments({ items }: { items: LegalActDocument[] }) {
   if (!items.length) return <EmptyState title="Связанных документов клиники нет" text="С этим актом пока не связаны документы клиники." />;
-  return <div className="legal-related-list">{items.map((item, index) => <article className="legal-related-card" key={item.link.id || `${item.document.id}-${index}`}><div><div className="record-tags"><StatusBadge value={item.link.status} /><StatusBadge value={item.link.method} /></div><h3><a href={routeHash('documents', item.document.id)}>{item.document.title}</a></h3><p className="legal-act-meta">{item.document.document_kind}{item.version ? ` · версия ${item.version.number} · ${formatDate(item.version.created_at)}` : ''}</p>{item.link.article_refs.length > 0 && <p><strong>Указанные положения:</strong> {item.link.article_refs.join(', ')}</p>}{item.link.reference_text && <p><strong>Ссылка в документе:</strong> {item.link.reference_text}</p>}{item.link.document_excerpt && <blockquote className="legal-publication-quote">{item.link.document_excerpt}</blockquote>}{item.link.legal_basis && <p><strong>Основание связи:</strong> {item.link.legal_basis}</p>}{item.link.explanation && <p>{item.link.explanation}</p>}{item.link.uncertainty && <p className="legal-uncertainty">Ограничение: {item.link.uncertainty}</p>}{item.last_impact && <div className="legal-impact"><strong>Последняя оценка влияния:</strong> <StatusBadge value={item.last_impact.change_status || item.last_impact.impact_status} />{item.last_impact.impact_summary && <p>{item.last_impact.impact_summary}</p>}{item.last_impact.needs_review && <p>Оценка требует проверки человеком.</p>}</div>}</div></article>)}</div>;
+  return <div className="legal-related-list">{items.map((item, index) => <article className="legal-related-card" key={item.link.id || `${item.document.id}-${index}`}><div><div className="record-tags"><StatusBadge value={item.link.status} /><StatusBadge value={item.link.method} /></div><h3><a href={routeHash('documents', item.document.id)}>{item.document.title}</a></h3><p className="legal-act-meta">{item.document.document_kind}{item.version ? ` · версия ${item.version.number} · ${formatDate(item.version.created_at)}` : ''}</p>{item.link.article_refs.length > 0 && <p><strong>Указанные положения:</strong> {item.link.article_refs.join(', ')}</p>}{item.link.reference_text && <p><strong>Ссылка в документе:</strong> {item.link.reference_text}</p>}{item.link.document_excerpt && <blockquote className="legal-publication-quote">{item.link.document_excerpt}</blockquote>}{item.link.legal_basis && <p><strong>Основание связи:</strong> {item.link.legal_basis}</p>}{item.link.explanation && <p>{legalActExplanationLabel(item.link.explanation)}</p>}{item.link.uncertainty && <p className="legal-uncertainty">Ограничение: {item.link.uncertainty}</p>}{item.last_impact && <div className="legal-impact"><strong>Последняя оценка влияния:</strong> <StatusBadge value={item.last_impact.change_status || item.last_impact.impact_status} />{item.last_impact.impact_summary && <p>{item.last_impact.impact_summary}</p>}{item.last_impact.needs_review && <p>Оценка требует проверки человеком.</p>}</div>}</div></article>)}</div>;
 }
 
 function SummaryMetric({ label, value }: { label: string; value: number }) {
@@ -307,7 +307,7 @@ function StatusBadge({ value }: { value: string | null | undefined }) {
 }
 
 const categoryLabels: Record<string, string> = {
-  advertising_and_consumer_protection: 'Реклама и права потребителей',
+  advertising_and_consumer_protection: 'Реклама и защита прав потребителей',
   business_general: 'Общие требования к деятельности клиники',
   cosmetology: 'Косметология',
   consumer_protection: 'Защита прав потребителей',
@@ -322,6 +322,14 @@ const categoryLabels: Record<string, string> = {
 
 export function legalActCategoryLabel(value: string) {
   return categoryLabels[value] ?? 'Другие требования';
+}
+
+export function legalActExplanationLabel(value: string) {
+  const prefix = 'Совпадают категории акта и темы документа:';
+  if (!value.startsWith(prefix)) return value;
+  const topics = value.slice(prefix.length).trim().replace(/\.$/, '');
+  const labels = topics.split(',').map(topic => legalActCategoryLabel(topic.trim()));
+  return `Общие темы акта и документа: ${labels.join('; ')}.`;
 }
 
 export function legalActStatusLabel(value: string | null | undefined) {
