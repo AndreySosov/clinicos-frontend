@@ -16,12 +16,12 @@ import {
   type Publication,
   type Proposal,
   type RegulatoryActOption,
+  type SourceCheckHistory,
   type SourceCheckResult,
   type SourceFact,
   type SourceQuote,
 } from './api';
 import { createDocumentUploadFormData, filterRegulatoryActs, validateDocumentUpload } from './documentUpload';
-import { ComplianceSection } from './ComplianceSection';
 import { LegalActs } from './LegalActs';
 import { readRoute, routeHash, type Route, type Section } from './routes';
 import { isSourceCheckTerminal, MAX_SOURCE_CHECK_DAYS, sourceCheckCompletionNotice, sourceCheckStatusPresentation, startOrJoinSourceCheck, startSourceCheckPolling } from './sourceCheckFlow';
@@ -454,8 +454,6 @@ function Dashboard({ id, revision }: { id?: string; revision: number }) {
       {items.length < overview.attention.total && <button className="secondary-button dashboard-more" type="button" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? 'Загружаем…' : 'Показать ещё'}</button>}
     </section>
 
-    <ComplianceSection compliance={overview.compliance} />
-
     <section className="panel">
       <SectionHeading title="Что ClinicOS сделал за последние 30 дней" subtitle={`Период: ${formatDate(activity.period.start)} — ${formatDate(activity.period.end)} (UTC). Счётчики получены из backend.`} />
       <div className="dashboard-metrics">
@@ -505,7 +503,50 @@ function Monitoring({
   const [fromDate, setFromDate] = useState('');
   const [throughDate, setThroughDate] = useState('');
   const [validationError, setValidationError] = useState('');
+  const [history, setHistory] = useState<SourceCheckHistory | null>(null);
+  const [historyError, setHistoryError] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
   const busy = starting || restoring || active;
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const result = await api.listSourceChecks(20, 0);
+        if (!cancelled) {
+          setHistory(result);
+          setHistoryError('');
+        }
+      } catch (reason) {
+        if (!cancelled) setHistoryError(messageOf(reason));
+      } finally {
+        if (!cancelled) setHistoryLoading(false);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [result?.id, result?.status]);
+
+  async function loadMoreHistory() {
+    if (!history || historyLoadingMore) return;
+    setHistoryLoadingMore(true);
+    setHistoryError('');
+    try {
+      const next = await api.listSourceChecks(20, history.items.length);
+      setHistory(current => current
+        ? { ...next, items: [...current.items, ...next.items] }
+        : next);
+    } catch (reason) {
+      setHistoryError(messageOf(reason));
+    } finally {
+      setHistoryLoadingMore(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -518,7 +559,7 @@ function Monitoring({
       setValidationError(`Одна проверка охватывает не более ${MAX_SOURCE_CHECK_DAYS} календарных дней. Разбейте период на несколько запусков.`);
       return;
     }
-    if (!window.confirm('Проверка обращается к официальному источнику и может запустить обработку публикаций через LLM. Использование LLM может тарифицироваться. Запустить проверку?')) return;
+    if (!window.confirm('Проверка запросит официальный источник и сохранит найденные подходящие публикации. Сам source check не вызывает LLM. Запустить внеплановую проверку?')) return;
     setValidationError('');
     await onStart(fromDate, throughDate);
   }
@@ -529,15 +570,38 @@ function Monitoring({
     <section className="page-section">
       <div className="intro-card">
         <div>
-          <span className="eyebrow">НОВЫЙ ЗАПУСК ТОЛЬКО ПО КОМАНДЕ</span>
-          <h2>Проверка официального источника</h2>
-          <p>Проверка не запускается при открытии раздела. Укажите даты периода и запустите её вручную.</p>
+          <span className="eyebrow">АВТОМАТИЧЕСКИ РАЗ В НЕДЕЛЮ</span>
+          <h2>Мониторинг официального источника</h2>
+          <p>Backend проверяет новые публикации по расписанию. Здесь отображаются последние запуски и их результаты; внеплановую проверку можно запустить вручную.</p>
         </div>
       </div>
       <div className="warning-callout" role="note">
-        <strong>Перед запуском</strong>
-        <p>Запрос обращается к официальному порталу. Одна проверка охватывает не более {MAX_SOURCE_CHECK_DAYS} календарных дней. Проверка сохраняет точные ссылки на акты из списка отслеживания и узкие федеральные акты по медицинскому предмету; похожие слова или общее ведомство сами по себе не создают событие. Повторный анализ выбранной публикации может вызвать тарифицируемый LLM-вызов.</p>
+        <strong>Что проверяется</strong>
+        <p>Одна проверка охватывает не более {MAX_SOURCE_CHECK_DAYS} календарных дней. В публикации попадают точные ссылки на акты из списка отслеживания и узкие федеральные акты по медицинскому предмету; похожие слова или общее ведомство сами по себе не создают событие. Проверка источника не запускает платный LLM-анализ.</p>
       </div>
+      <section className="panel source-check-history" aria-labelledby="source-check-history-title">
+        <div className="section-heading"><div><h2 id="source-check-history-title">История запусков</h2><p className="muted">Последние проверки официального архива.</p></div></div>
+        {historyLoading && <p className="muted" role="status">Загружаем историю…</p>}
+        {historyError && <ErrorBanner message={`Не удалось загрузить историю проверок: ${historyError}`} />}
+        {!historyLoading && !historyError && history?.items.length === 0 && <p className="empty-inline">Запусков ещё нет. Первый автоматический запуск появится после старта backend.</p>}
+        {history?.items.length ? <div className="source-check-history-list">
+          {history.items.map(check => {
+            const checkStatus = sourceCheckStatusPresentation(check.status);
+            return <article className="source-check-history-item" key={check.id}>
+              <div className="source-check-history-heading"><strong>{check.started_at ? formatDate(check.started_at) : 'Время не указано'}</strong><StatusBadge value={check.status} /></div>
+              <p className="source-check-history-meta">Период: {check.requested_from || 'не указан'} — {check.requested_through || 'не указан'} · найдено публикаций: {check.publication_count}</p>
+              {check.finished_at && <p className="source-check-history-meta">Завершена: {formatDate(check.finished_at)}</p>}
+              {check.processed_through && <p className="source-check-history-meta">Обработано по: {check.processed_through} · охват: {coverageLabel(check.coverage_state)}</p>}
+              {check.coverage_message && <p className="source-check-history-meta">{check.coverage_message}</p>}
+              {check.error_message && <div className="inline-note error" role="alert"><strong>{check.error_code || checkStatus.label}:</strong> {check.error_message}</div>}
+            </article>;
+          })}
+        </div> : null}
+        {history && history.total > history.items.length && <button className="secondary-button" type="button" onClick={() => void loadMoreHistory()} disabled={historyLoadingMore}>{historyLoadingMore ? 'Загружаем…' : `Показать ещё (${history.total - history.items.length})`}</button>}
+      </section>
+      <details className="panel source-check-manual">
+        <summary>Запустить внеплановую проверку</summary>
+        <p className="muted">Используйте для повторной проверки выбранного периода. Максимум {MAX_SOURCE_CHECK_DAYS} календарных дней за один запуск.</p>
       <form className="panel form-panel" onSubmit={submit}>
         <div className="form-grid">
           <label>Дата начала<input type="date" required value={fromDate} onChange={event => setFromDate(event.target.value)} /></label>
@@ -547,6 +611,7 @@ function Monitoring({
         {error && <ErrorBanner message={error} />}
         <button className="primary-button" type="submit" disabled={busy}>{restoring ? 'Восстанавливаем состояние…' : starting ? 'Запускаем проверку…' : active ? 'Проверка выполняется…' : 'Запустить проверку'}</button>
       </form>
+      </details>
       {notice && <div className={active ? 'inline-note' : 'success-banner'} role="status">{notice}</div>}
       {pollingError && <div className="inline-note warning" role="status">Не удалось обновить состояние проверки. Опрос продолжится автоматически: {pollingError}</div>}
       {result && <section className="panel result-panel" aria-live="polite">

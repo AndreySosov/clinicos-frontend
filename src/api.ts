@@ -130,15 +130,25 @@ export type Proposal = {
 export type SourceCheckResult = {
   id: string;
   status: string;
+  started_at?: string;
+  finished_at?: string | null;
   requested_from: string | null;
   requested_through: string | null;
   processed_through: string | null;
   publication_count: number;
+  error_code?: string | null;
   error_message: string | null;
   coverage_start: string | null;
   coverage_through: string | null;
   coverage_state: string;
   coverage_message: string | null;
+};
+
+export type SourceCheckHistory = {
+  items: SourceCheckResult[];
+  total: number;
+  limit: number;
+  offset: number;
 };
 
 export type DashboardRelatedLink = {
@@ -402,6 +412,9 @@ export const api = {
     body: JSON.stringify({ from_date: fromDate, through_date: throughDate }),
   }),
   getSourceCheck: (id: string) => request<SourceCheckResult>(`/api/source-checks/${encodeURIComponent(id)}`),
+  listSourceChecks: (limit = 20, offset = 0) => request<SourceCheckHistory>(
+    `/api/source-checks?limit=${limit}&offset=${offset}`,
+  ),
   getCurrentSourceCheck: async (): Promise<SourceCheckResult | null> => {
     try { return await request<SourceCheckResult>('/api/source-checks/current'); }
     catch (reason) {
